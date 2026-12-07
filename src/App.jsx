@@ -438,7 +438,7 @@ async function inviteEmployee(e) {
   }
 
   setInvitingEmployee(true);
-
+let emailType = 'invitation';
   try {
     const { data: business, error: businessError } = await supabase
       .from('businesses')
@@ -463,9 +463,9 @@ async function inviteEmployee(e) {
     if (error) throw error;
 
     if (data) {
-      if (data.status !== 'pending' || data.user_id) {
-        throw new Error('This email already belongs to an active or linked employee.');
-      }
+      if (data.status === 'active') {
+  throw new Error('This employee is already active.');
+}
 
       const { data: updatedMember, error: updateError } = await supabase
         .from('business_members')
@@ -473,7 +473,8 @@ async function inviteEmployee(e) {
           full_name: employeeName.trim(),
           role: employeeRole,
           branch_id: employeeBranch || null,
-          permissions
+          permissions,
+          status: data.user_id ? 'active' : 'pending' 
         })
         .eq('id', data.id)
         .select()
@@ -499,20 +500,32 @@ async function inviteEmployee(e) {
       if (insertError) throw insertError;
       data = newMember;
     }
+if (!data.user_id) {
+  const { data: invitationResult, error: invitationError } =
+    await supabase.functions.invoke('invite-employee', {
+      body: {
+        email: employeeEmail.trim().toLowerCase()
+      }
+    });
 
-    const { data: invitationResult, error: invitationError } =
-      await supabase.functions.invoke('invite-employee', {
-        body: {
-          email: employeeEmail.trim().toLowerCase()
-        }
-      });
+  if (invitationError) throw invitationError;
 
-    if (invitationError) throw invitationError;
+  if (invitationResult?.error) {
+    throw new Error(invitationResult.error);
+  }
+} else {
+  const { error: resetError } =
+    await supabase.auth.resetPasswordForEmail(
+      employeeEmail.trim().toLowerCase(),
+      {
+        redirectTo: window.location.origin
+      }
+    );
 
-    if (invitationResult?.error) {
-      throw new Error(invitationResult.error);
-    }
+  if (resetError) throw resetError;
 
+  emailType = 'password reset';
+}
     setEmployees(previous => [data, ...previous]);
     setEmployeeName('');
     setEmployeeEmail('');
@@ -535,7 +548,11 @@ async function inviteEmployee(e) {
       business_settings: false
     });
 
-    alert('Employee invitation sent successfully!');
+    alert(
+  emailType === 'password reset'
+    ? 'Password reset email sent successfully!'
+    : 'Employee invitation sent successfully!'
+);
 
   } catch (error) {
     alert('Could not add employee: ' + error.message);
@@ -631,12 +648,17 @@ async function deleteEmployee(employeeId) {
   if (!confirmed) return;
 
   try {
-    const { error } = await supabase
-      .from('business_members')
-      .update({ status: 'inactive' })
-      .eq('id', employeeId);
+   const { data, error } = await supabase
+  .from('business_members')
+  .update({ status: 'inactive' })
+  .eq('id', employeeId)
+  .select();
 
-    if (error) throw error;
+if (error) throw error;
+
+if (!data || data.length === 0) {
+  throw new Error('Employee was not deactivated. Check database permissions.');
+}
 
     setEmployees(previous =>
       previous.filter(employee => employee.id !== employeeId)
@@ -1239,6 +1261,7 @@ const [posReceipt, setPosReceipt] = useState(null);
 const [showRestockList, setShowRestockList] = useState(false);
   const [productName, setProductName] = useState('');
   const [productPrice, setProductPrice] = useState('');
+  const [productCostPrice, setProductCostPrice] = useState('');
   const [productQuantity, setProductQuantity] = useState('');
   const [editingId, setEditingId] = useState(null);
 
@@ -1257,6 +1280,19 @@ const todaysTransactions = sales.filter(
   (total, sale) => total + sale.amount,
   0
 );
+const totalCostOfGoodsSold = sales.reduce(
+  (total, sale) => {
+    const product = products.find(
+      item => item.id === sale.product_id
+    );
+
+    return total +
+      (Number(product?.cost_price || 0) * Number(sale.quantity || 0));
+  },
+  0
+);
+
+const grossProfit = totalSales - totalCostOfGoodsSold;
 const currentDate = new Date().toLocaleDateString();
 
 const todaySales = sales
@@ -1299,7 +1335,7 @@ const totalExpenses = expenses.reduce(
   (total, expense) => total + expense.amount,
   0
 );
-
+const netProfit = grossProfit - totalExpenses;
 const todayExpenses = expenses
   .filter(expense => expense.date === currentDate)
   .reduce((total, expense) => total + expense.amount, 0);
@@ -2471,11 +2507,12 @@ async function saveProduct(e) {
   if (editingId !== null) {
   const { data, error } = await supabase
     .from('products')
-    .update({
-      name: productName.trim(),
-      price: Number(productPrice),
-      quantity: Number(productQuantity)
-    })
+   .update({
+  name: productName.trim(),
+  price: Number(productPrice),
+  cost_price: Number(productCostPrice),
+  quantity: Number(productQuantity)
+})
     .eq('id', editingId)
     .select()
     .single();
@@ -2494,10 +2531,11 @@ async function saveProduct(e) {
   const { data, error } = await supabase
     .from('products')
     .insert({
-      name: productName.trim(),
-      price: Number(productPrice),
-      quantity: Number(productQuantity)
-    })
+  name: productName.trim(),
+  price: Number(productPrice),
+  cost_price: Number(productCostPrice),
+  quantity: Number(productQuantity)
+})
     .select()
     .single();
 
@@ -2516,6 +2554,7 @@ function editProduct(product) {
   setEditingId(product.id);
   setProductName(product.name);
   setProductPrice(String(product.price));
+  setProductCostPrice(String(product.cost_price || 0));
   setProductQuantity(String(product.quantity));
 }
 async function restockProduct(product) {
@@ -2659,6 +2698,7 @@ function clearProductForm() {
   setEditingId(null);
   setProductName('');
   setProductPrice('');
+  setProductCostPrice('');
   setProductQuantity('');
 }
 
@@ -6038,7 +6078,16 @@ return (
                   onChange={e => setProductPrice(e.target.value)}
                   required
                 />
-
+<label>Buying Price ({currency})</label>
+<input
+  type="number"
+  min="0"
+  step="0.01"
+  placeholder="e.g. 100"
+  value={productCostPrice}
+  onChange={e => setProductCostPrice(e.target.value)}
+  required
+/>
                 <label>Quantity in Stock</label>
                 <input
                   type="number"
@@ -6243,9 +6292,26 @@ return (
         <p>{currency} {totalPurchaseSpending.toLocaleString()}</p>
       </div>
 
-      <div className="stat-card">
+            <div className="stat-card">
         <h3>Supplier Payments</h3>
         <p>{currency} {totalSupplierPayments.toLocaleString()}</p>
+      </div>
+    </div>
+
+    <div className="stats-grid">
+      <div className="stat-card">
+        <h3>Cost of Goods Sold</h3>
+        <p>{currency} {totalCostOfGoodsSold.toLocaleString()}</p>
+      </div>
+
+      <div className="stat-card">
+        <h3>Gross Profit</h3>
+        <p>{currency} {grossProfit.toLocaleString()}</p>
+      </div>
+
+      <div className="stat-card">
+        <h3>Net Profit</h3>
+        <p>{currency} {netProfit.toLocaleString()}</p>
       </div>
     </div>
 
@@ -6414,7 +6480,7 @@ return (
   <div className="form-card">
     <h3>Custom Employee Permissions</h3>
     <p>Select the sections this employee can access.</p>
-
+<div className="employee-permissions-grid">
     {[
       ['dashboard', 'Dashboard'],
       ['pos', 'Point of Sale'],
@@ -6431,7 +6497,7 @@ return (
       ['branches', 'Branches'],
       ['business_settings', 'Business Settings']
     ].map(([key, label]) => (
-      <label key={key}>
+      <label key={key} className="employee-permission-option">
         <input
           type="checkbox"
           checked={
@@ -6446,11 +6512,13 @@ disabled={employeeRole !== 'custom'}
               ...previous,
               [key]: e.target.checked
             }))
+            
           }
         />
         {label}
       </label>
-    ))}
+       ))}
+    </div>
   </div>
 )}
     <button type="submit" disabled={invitingEmployee}>
