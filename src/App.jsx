@@ -1,4 +1,12 @@
-
+import {
+  LineChart,
+  Line,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  ResponsiveContainer
+} from 'recharts';
 import { useEffect, useState, lazy, Suspense } from 'react';
 import './App.css';
 import Auth from './Auth';
@@ -225,7 +233,7 @@ useEffect(() => {
       // Check whether this user is an employee
       const { data: membership, error: memberError } = await supabase
         .from('business_members')
-        .select('business_id')
+        .select('business_id, permissions, status')
         .eq('user_id', user.id)
         .maybeSingle();
 
@@ -364,6 +372,7 @@ if (!business) {
         .from('business_members')
         .select('*')
         .eq('business_id', business.id)
+        .neq('status', 'inactive')
         .order('created_at', { ascending: false });
 
       if (error) throw error;
@@ -379,6 +388,41 @@ if (!business) {
   loadEmployees();
 }, [user]);
 
+ const rolePermissions = {
+      manager: {
+        dashboard: true,
+        pos: true,
+        sales: true,
+        inventory: true,
+        customers: true,
+        suppliers: true,
+        expenses: true,
+        reports: true,
+        purchase_orders: true,
+        business_intelligence: true,
+discounts: true
+      },
+      cashier: {
+        dashboard: true,
+        pos: true,
+        sales: true,
+        customers: true
+      },
+      stock_manager: {
+        dashboard: true,
+        inventory: true,
+        suppliers: true,
+        purchase_orders: true
+      },
+      accountant: {
+        dashboard: true,
+        sales: true,
+        expenses: true,
+        reports: true,
+        business_intelligence: true
+      },
+      custom: employeePermissions
+    };
 
 async function inviteEmployee(e) {
   e.preventDefault();
@@ -404,36 +448,10 @@ async function inviteEmployee(e) {
 
     if (businessError) throw businessError;
 
-    const rolePermissions = {
-      manager: {
-        dashboard: true,
-        sales: true,
-        inventory: true,
-        customers: true,
-        suppliers: true,
-        expenses: true,
-        reports: true
-      },
-      cashier: {
-        dashboard: true,
-        sales: true,
-        customers: true
-      },
-      stock_manager: {
-        dashboard: true,
-        inventory: true,
-        suppliers: true
-      },
-      accountant: {
-        dashboard: true,
-        sales: true,
-        expenses: true,
-        reports: true
-      },
-      custom: employeePermissions
-    };
-
-    const permissions = rolePermissions[employeeRole] || {};
+   
+    const permissions = employeeRole === 'custom'
+  ? employeePermissions
+  : (rolePermissions[employeeRole] || {});
 
     let { data, error } = await supabase
       .from('business_members')
@@ -509,6 +527,9 @@ async function inviteEmployee(e) {
       suppliers: false,
       expenses: false,
       reports: false,
+      purchase_orders: false,
+      business_intelligence: false,
+      discounts: false,
       employees: false,
       branches: false,
       business_settings: false
@@ -568,9 +589,9 @@ async function updateEmployee(e) {
         full_name: employeeName.trim(),
         role: employeeRole,
         branch_id: employeeBranch || null,
-        permissions: employeeRole === 'custom'
-          ? employeePermissions
-          : {}
+       permissions: employeeRole === 'custom'
+  ? employeePermissions
+  : (rolePermissions[employeeRole] || {})
       })
       .eq('id', editingEmployeeId)
       .eq('business_id', business.id);
@@ -742,6 +763,7 @@ useEffect(() => {
     setBusinessEmail(data.email || '');
     setBusinessAddress(data.address || '');
     setTaxPin(data.tax_pin || '');
+    setBusinessLogo(data.logo_url || '');
   }
 
   loadBusinessSettings();
@@ -783,7 +805,151 @@ async function saveBusinessSettings(e) {
   } finally {
     setBusinessSaving(false);
   }
+  
 }
+async function uploadBusinessLogo() {
+  if (!logoFile) {
+    alert('Please select a logo first.');
+    return;
+  }
+
+  if (!user) {
+    alert('Please sign in again.');
+    return;
+  }
+
+  const allowedTypes = [
+    'image/jpeg',
+    'image/png',
+    'image/webp',
+    'image/svg+xml'
+  ];
+
+  if (!allowedTypes.includes(logoFile.type)) {
+    alert('Only JPG, PNG, WEBP and SVG files are allowed.');
+    return;
+  }
+
+  if (logoFile.size > 2 * 1024 * 1024) {
+    alert('Logo must not exceed 2 MB.');
+    return;
+  }
+
+  setLogoUploading(true);
+
+  try {
+    const { data: business, error: businessError } = await supabase
+      .from('businesses')
+      .select('id, logo_url')
+      .eq('owner_id', user.id)
+      .single();
+
+    if (businessError) throw businessError;
+
+const oldLogoUrl = business.logo_url;
+const oldLogoPath = oldLogoUrl
+  ?.split('/business-logos/')[1]
+  ?.split('?')[0];
+
+const filePath = `${business.id}/logo-${Date.now()}-${logoFile.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+
+    const { error: uploadError } = await supabase.storage
+      .from('business-logos')
+      .upload(filePath, logoFile, {
+        upsert: true,
+        contentType: logoFile.type
+      });
+
+    if (uploadError) throw uploadError;
+
+    const { data } = supabase.storage
+      .from('business-logos')
+      .getPublicUrl(filePath);
+
+    const logoUrl = data.publicUrl;
+
+    const { error: updateError } = await supabase
+      .from('businesses')
+      .update({ logo_url: logoUrl })
+      .eq('id', business.id);
+
+    if (updateError) throw updateError;
+if (oldLogoPath && oldLogoPath.startsWith(`${business.id}/`)) {
+  const { error: deleteOldError } = await supabase.storage
+    .from('business-logos')
+    .remove([decodeURIComponent(oldLogoPath)]);
+
+  if (deleteOldError) {
+    console.error('Could not delete previous logo:', deleteOldError);
+  }
+}
+    setBusinessLogo(logoUrl);
+    setLogoFile(null);
+
+    alert('Business logo uploaded successfully!');
+  } catch (error) {
+    alert('Logo upload failed: ' + error.message);
+  } finally {
+    setLogoUploading(false);
+  }
+}
+
+async function removeBusinessLogo() {
+  if (!user || !businessLogo) {
+    alert('No business logo found.');
+    return;
+  }
+
+  const confirmed = window.confirm(
+    'Are you sure you want to remove your business logo?'
+  );
+
+  if (!confirmed) return;
+
+  setLogoUploading(true);
+
+  try {
+    const { data: business, error: businessError } = await supabase
+      .from('businesses')
+      .select('id, logo_url')
+      .eq('owner_id', user.id)
+      .single();
+
+    if (businessError) throw businessError;
+
+    const marker = '/business-logos/';
+    const storedPath = business.logo_url?.split(marker)[1]?.split('?')[0];
+
+    if (!storedPath || !storedPath.startsWith(`${business.id}/`)) {
+      throw new Error('Could not verify the logo storage path.');
+    }
+
+    const filePath = decodeURIComponent(storedPath);
+
+    const { error: deleteError } = await supabase.storage
+      .from('business-logos')
+      .remove([filePath]);
+
+    if (deleteError) throw deleteError;
+
+    const { error: updateError } = await supabase
+      .from('businesses')
+      .update({ logo_url: null })
+      .eq('id', business.id);
+
+    if (updateError) throw updateError;
+
+    setBusinessLogo('');
+    setLogoFile(null);
+
+    alert('Business logo removed successfully!');
+  } catch (error) {
+    alert('Could not remove logo: ' + error.message);
+  } finally {
+    setLogoUploading(false);
+  }
+}
+
 const [authLoading, setAuthLoading] = useState(true);
 const [photoLoading, setPhotoLoading] = useState(false);
 useEffect(() => {
@@ -886,8 +1052,11 @@ setProfilePhotoUrl(data?.signedUrl || '');
   loadProfilePhoto();
 }, [user]);
  const [sales, setSales] = useState([]);
+ const [salesSearch, setSalesSearch] = useState('');
+ const [salesDateFilter, setSalesDateFilter] = useState('');
   const [amount, setAmount] = useState('');
   const [quantitySold, setQuantitySold] = useState('1');
+  const [isSavingSale, setIsSavingSale] = useState(false);
   const [description, setDescription] = useState('');
   const [activeSection, setActiveSection] = useState('Dashboard');
   useEffect(() => {
@@ -910,6 +1079,8 @@ setProfilePhotoUrl(data?.signedUrl || '');
   employeePermissionsForUser
 ]);
 const [expenses, setExpenses] = useState([]);
+const [expenseSearch, setExpenseSearch] = useState('');
+const [expenseDateFilter, setExpenseDateFilter] = useState('');
 const [expenseName, setExpenseName] = useState('');
 const [expenseDate, setExpenseDate] = useState(
   new Date().toISOString().split('T')[0]
@@ -925,6 +1096,9 @@ const [businessType, setBusinessType] = useState('');
 const [businessEmail, setBusinessEmail] = useState('');
 const [businessAddress, setBusinessAddress] = useState('');
 const [taxPin, setTaxPin] = useState('');
+const [businessLogo, setBusinessLogo] = useState('');
+const [logoFile, setLogoFile] = useState(null);
+const [logoUploading, setLogoUploading] = useState(false);
 const [businessSaving, setBusinessSaving] = useState(false);
 const [currency, setCurrency] = useState(
   () => localStorage.getItem('mauzomate-currency') || 'KES'
@@ -936,7 +1110,9 @@ const [notifications, setNotifications] = useState(
   () => localStorage.getItem('mauzomate-notifications') === 'true'
 );
 const [customers, setCustomers] = useState([]);
+const [customerSearch, setCustomerSearch] = useState('');
 const [suppliers, setSuppliers] = useState([]);
+const [supplierSearch, setSupplierSearch] = useState('');
 const [supplierDocuments, setSupplierDocuments] = useState([]);
 const [documentSupplier, setDocumentSupplier] = useState('');
 const [documentName, setDocumentName] = useState('');
@@ -947,7 +1123,11 @@ const [supplierRating, setSupplierRating] = useState(0);
 const [supplierReliability, setSupplierReliability] = useState('Not rated');
 const [supplierPerformanceNotes, setSupplierPerformanceNotes] = useState('');
 const [editingSupplierRatingId, setEditingSupplierRatingId] = useState(null);
-const [purchaseOrders, setPurchaseOrders] = useState([]);
+
+const [purchaseOrderSearch, setPurchaseOrderSearch] = useState('')
+const [purchaseOrders, setPurchaseOrders] = useState([]);;
+const [purchaseOrderStatusFilter, setPurchaseOrderStatusFilter] = useState('');
+const [purchaseOrderDateFilter, setPurchaseOrderDateFilter] = useState('');
 const [showPurchaseOrderHistory, setShowPurchaseOrderHistory] = useState(true);
 const [supplierPayments, setSupplierPayments] = useState([]);
 const [paymentOrderId, setPaymentOrderId] = useState('');
@@ -1048,6 +1228,14 @@ const [selectedCustomerId, setSelectedCustomerId] = useState('');
 const [customerHistoryId, setCustomerHistoryId] = useState(null);
   // Inventory data
   const [products, setProducts] = useState([]);
+  // POS checkout state
+const [posCart, setPosCart] = useState([]);
+const [posSearch, setPosSearch] = useState('');
+const [posCustomerId, setPosCustomerId] = useState('');
+const [posCheckoutLoading, setPosCheckoutLoading] = useState(false);
+const [posPaymentMethod, setPosPaymentMethod] = useState('Cash');
+const [posDiscount, setPosDiscount] = useState('');
+const [posReceipt, setPosReceipt] = useState(null);
 const [showRestockList, setShowRestockList] = useState(false);
   const [productName, setProductName] = useState('');
   const [productPrice, setProductPrice] = useState('');
@@ -1074,7 +1262,26 @@ const currentDate = new Date().toLocaleDateString();
 const todaySales = sales
   .filter(sale => sale.date === currentDate)
   .reduce((total, sale) => total + sale.amount, 0);
+const salesPerformance = Array.from({ length: 7 }, (_, index) => {
+  const date = new Date();
+  date.setDate(date.getDate() - (6 - index));
 
+  const dateLabel = date.toLocaleDateString('en-KE', {
+    day: 'numeric',
+    month: 'short'
+  });
+
+  const storedDate = date.toLocaleDateString();
+
+  const total = sales
+    .filter(sale => sale.date === storedDate)
+    .reduce((sum, sale) => sum + Number(sale.amount || 0), 0);
+
+  return {
+    date: dateLabel,
+    sales: total
+  };
+});
 const currentMonth = new Date().getMonth();
 const currentYear = new Date().getFullYear();
 
@@ -1214,8 +1421,11 @@ const highestDailySales = Math.max(
   ...salesByDate.map(day => day.revenue),
   1
 );
+
 async function addSale(e) {
   e.preventDefault();
+
+  if (isSavingSale) return;
 
   const selectedProduct = products.find(
     product => product.name === description
@@ -1226,67 +1436,403 @@ async function addSale(e) {
   if (!selectedProduct) {
     alert('Please select a product from Inventory.');
     return;
-    }
-
-  
+  }
 
   if (quantity <= 0 || !Number.isInteger(quantity)) {
-  alert('Enter a valid quantity.');
-  return;
-}
+    alert('Enter a valid quantity.');
+    return;
+  }
 
-if (selectedProduct.quantity < quantity) {
+  if (selectedProduct.quantity < quantity) {
     alert('Not enough stock available.');
     return;
   }
 
-  const saleAmount = selectedProduct.price * quantity;
+  setIsSavingSale(true);
 
-  const newSale = {
-  id: Date.now(),
-  description: selectedProduct.name,
-  quantity: quantity,
-  unitPrice: selectedProduct.price,
-  amount: saleAmount,
-  date: new Date().toLocaleDateString(),
-  time: new Date().toLocaleTimeString()
-};
-  const { data, error } = await supabase.rpc('record_sale', {
-  p_product_id: selectedProduct.id,
-  p_customer_id: selectedCustomerId || null,
-  p_quantity: quantity,
-  p_sale_date: new Date().toISOString().slice(0, 10),
-  p_sale_time: new Date().toLocaleTimeString()
-});
+  try {
+    const { data, error } = await supabase.rpc('record_sale', {
+      p_product_id: selectedProduct.id,
+      p_customer_id: selectedCustomerId || null,
+      p_quantity: quantity,
+      p_sale_date: new Date().toISOString().slice(0, 10),
+      p_sale_time: new Date().toLocaleTimeString()
+    });
 
-if (error) {
-  alert(error.message);
-  return;
+    if (error) throw error;
+
+    const savedSale = data.sale;
+
+    setSales(previousSales => [{
+      ...savedSale,
+      amount: Number(savedSale.amount),
+      quantity: Number(savedSale.quantity),
+      unitPrice: Number(savedSale.unit_price),
+      date: new Date(`${savedSale.sale_date}T00:00:00`).toLocaleDateString(),
+      time: savedSale.sale_time
+    }, ...previousSales]);
+
+    setProducts(previousProducts =>
+      previousProducts.map(product =>
+        product.id === selectedProduct.id
+          ? { ...product, quantity: data.remaining_stock }
+          : product
+      )
+    );
+
+    setDescription('');
+    setAmount('');
+    setQuantitySold('1');
+
+  } catch (error) {
+    alert('Could not record sale: ' + error.message);
+  } finally {
+    setIsSavingSale(false);
+  }
 }
+function exportSalesCSV() {
+  const rows = sales.filter(sale => {
+    const customerName =
+      customers.find(c => c.id === sale.customer_id)?.name ||
+      'Walk-in Customer';
 
-const savedSale = data.sale;
+    const search = salesSearch.trim().toLowerCase();
 
-setSales(previousSales => [{
-  ...savedSale,
-  amount: Number(savedSale.amount),
-  quantity: Number(savedSale.quantity),
-  unitPrice: Number(savedSale.unit_price),
-  date: new Date(`${savedSale.sale_date}T00:00:00`).toLocaleDateString(),
-  time: savedSale.sale_time
-}, ...previousSales]);
+    return (
+      (!search ||
+        String(sale.id || '').toLowerCase().includes(search) ||
+        String(sale.description || '').toLowerCase().includes(search) ||
+        customerName.toLowerCase().includes(search)) &&
+      (!salesDateFilter || sale.sale_date === salesDateFilter)
+    );
+  });
 
-setProducts(previousProducts =>
-  previousProducts.map(product =>
-    product.id === selectedProduct.id
-      ? { ...product, quantity: data.remaining_stock }
-      : product
-  )
+  const headers = [
+    'Transaction ID', 'Product', 'Customer',
+    'Payment Method', 'Quantity', 'Unit Price',
+    'Total', 'Date', 'Time'
+  ];
+
+  const csvRows = rows.map(sale => {
+    const customerName =
+      customers.find(c => c.id === sale.customer_id)?.name ||
+      'Walk-in Customer';
+
+    return [
+      `MM-${String(sale.id || '').slice(0, 8).toUpperCase()}`,
+      sale.description,
+      customerName,
+      sale.payment_method || 'Not specified',
+      sale.quantity,
+      sale.unitPrice ?? sale.unit_price,
+      sale.amount,
+      sale.sale_date || sale.date,
+      sale.sale_time || sale.time
+    ];
+  });
+
+  const csv = [headers, ...csvRows]
+    .map(row => row.map(value =>
+      `"${String(value ?? '').replace(/"/g, '""')}"`
+    ).join(','))
+    .join('\n');
+
+  const blob = new Blob([csv], {
+    type: 'text/csv;charset=utf-8;'
+  });
+
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+
+  link.href = url;
+  link.download = 'MauzoMate-Sales.csv';
+  link.click();
+
+  URL.revokeObjectURL(url);
+}
+function exportExpensesCSV() {
+  const headers = ['Expense ID', 'Description', 'Amount', 'Date'];
+
+  const rows = expenses.map(expense => [
+    `MM-${String(expense.id || '').slice(0, 8).toUpperCase()}`,
+    expense.name,
+    expense.amount,
+    expense.date
+  ]);
+
+  const csv = [headers, ...rows]
+    .map(row => row.map(value =>
+      `"${String(value ?? '').replace(/"/g, '""')}"`
+    ).join(','))
+    .join('\n');
+
+  const blob = new Blob([csv], {
+    type: 'text/csv;charset=utf-8;'
+  });
+
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+
+  link.href = url;
+  link.download = 'MauzoMate-Expenses.csv';
+  link.click();
+
+  URL.revokeObjectURL(url);
+}
+function exportPurchaseOrdersCSV() {
+  const rows = purchaseOrders.filter(order => {
+    const search = purchaseOrderSearch.trim().toLowerCase();
+    const supplierName = order.suppliers?.name || 'Unknown supplier';
+    const status = String(order.status || '').toLowerCase();
+    const orderDate = String(order.order_date || '').slice(0, 10);
+
+    return (
+      (!search ||
+        String(order.id || '').toLowerCase().includes(search) ||
+        supplierName.toLowerCase().includes(search)
+      ) &&
+      (!purchaseOrderStatusFilter ||
+        status === purchaseOrderStatusFilter.toLowerCase()
+      ) &&
+      (!purchaseOrderDateFilter ||
+        orderDate === purchaseOrderDateFilter
+      )
+    );
+  });
+
+  const headers = [
+    'Order ID',
+    'Supplier',
+    'Order Date',
+    'Total',
+    'Amount Paid',
+    'Outstanding Balance',
+    'Status'
+  ];
+
+  const csvRows = rows.map(order => [
+    order.id,
+    order.suppliers?.name || 'Unknown supplier',
+    order.order_date,
+    order.total_amount,
+    order.amount_paid,
+    Number(order.total_amount || 0) - Number(order.amount_paid || 0),
+    order.status
+  ]);
+
+  const csv = [headers, ...csvRows]
+    .map(row => row.map(value =>
+      `"${String(value ?? '').replace(/"/g, '""')}"`
+    ).join(','))
+    .join('\n');
+
+  const blob = new Blob([csv], {
+    type: 'text/csv;charset=utf-8;'
+  });
+
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+
+  link.href = url;
+  link.download = 'MauzoMate-Purchase-Orders.csv';
+  link.click();
+
+  URL.revokeObjectURL(url);
+}
+function exportSuppliersCSV() {
+  const rows = suppliers.filter(supplier => {
+    const search = supplierSearch.trim().toLowerCase();
+
+    return (
+      !search ||
+      String(supplier.id || '').toLowerCase().includes(search) ||
+      String(supplier.name || '').toLowerCase().includes(search) ||
+      String(supplier.phone || '').toLowerCase().includes(search) ||
+      String(supplier.email || '').toLowerCase().includes(search)
+    );
+  });
+
+  const headers = [
+    'Supplier ID',
+    'Name',
+    'Phone',
+    'Email',
+    'Address'
+  ];
+
+  const csvRows = rows.map(supplier => [
+    `MM-${String(supplier.id || '').slice(0, 8).toUpperCase()}`,
+    supplier.name,
+    supplier.phone,
+    supplier.email,
+    supplier.address
+  ]);
+
+  const csv = [headers, ...csvRows]
+    .map(row => row.map(value =>
+      `"${String(value ?? '').replace(/"/g, '""')}"`
+    ).join(','))
+    .join('\n');
+
+  const blob = new Blob([csv], {
+    type: 'text/csv;charset=utf-8;'
+  });
+
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+
+  link.href = url;
+  link.download = 'MauzoMate-Suppliers.csv';
+  link.click();
+
+  URL.revokeObjectURL(url);
+}
+function exportCustomersCSV() {
+  const rows = customers.filter(customer => {
+    const search = customerSearch.trim().toLowerCase();
+
+    return (
+      !search ||
+      String(customer.id || '').toLowerCase().includes(search) ||
+      String(customer.name || '').toLowerCase().includes(search) ||
+      String(customer.phone || '').toLowerCase().includes(search)
+    );
+  });
+
+  const headers = [
+    'Customer ID',
+    'Name',
+    'Phone',
+    'Total Spent'
+  ];
+
+  const csvRows = rows.map(customer => [
+    `MM-${String(customer.id || '').slice(0, 8).toUpperCase()}`,
+    customer.name,
+    customer.phone,
+    customer.totalSpent
+  ]);
+
+  const csv = [headers, ...csvRows]
+    .map(row => row.map(value =>
+      `"${String(value ?? '').replace(/"/g, '""')}"`
+    ).join(','))
+    .join('\n');
+
+  const blob = new Blob([csv], {
+    type: 'text/csv;charset=utf-8;'
+  });
+
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+
+  link.href = url;
+  link.download = 'MauzoMate-Customers.csv';
+  link.click();
+
+  URL.revokeObjectURL(url);
+}
+async function checkoutPOS() {
+    if (posCheckoutLoading) return;
+  if (posCart.length === 0) {
+    alert('Your cart is empty.');
+    return;
+  }
+
+ const subtotal = posCart.reduce(
+  (sum, item) => sum + Number(item.price) * item.quantity,
+  0
 );
 
-  setDescription('');
-setAmount('');
- setQuantitySold('1');
+const discount = Math.min(
+  subtotal,
+  Math.max(0, Number(posDiscount) || 0)
+);
+
+const total = subtotal - discount;
+
+  const confirmed = window.confirm(
+    `Confirm this sale?\n\nTotal: ${currency} ${total.toLocaleString()}\nProducts: ${posCart.length}`
+  );
+
+  if (!confirmed) return;
+
+  setPosCheckoutLoading(true);
+
+  try {
+    const { data, error } = await supabase.rpc(
+      'record_sale_cart_with_payment',
+      {
+        p_items: posCart.map(item => ({
+          product_id: item.id,
+          quantity: item.quantity
+        })),
+        p_customer_id: posCustomerId || null,
+        p_sale_date: new Date().toISOString().slice(0, 10),
+        p_sale_time: new Date().toLocaleTimeString(),
+        p_payment_method: posPaymentMethod,
+p_discount: discount
+      }
+    );
+
+    if (error) throw error;
+const receiptCustomer = customers.find(
+  customer => customer.id === posCustomerId
+);
+
+setPosReceipt({
+  receiptNumber: `MM-${Date.now()}`,
+  date: new Date().toLocaleDateString(),
+  time: new Date().toLocaleTimeString(),
+  items: posCart.map(item => ({
+    name: item.name,
+    quantity: item.quantity,
+    price: Number(item.price),
+    total: Number(item.price) * item.quantity
+  })),
+  subtotal: Number(data.subtotal),
+discount: Number(data.discount_amount),
+total: Number(data.total_amount),
+  paymentMethod: posPaymentMethod,
+  customerName: receiptCustomer?.name || 'Walk-in Customer',
+  customerPhone: receiptCustomer?.phone || ''
+});
+    const savedSales = data.sales.map(sale => ({
+      ...sale,
+      amount: Number(sale.amount),
+      quantity: Number(sale.quantity),
+      unitPrice: Number(sale.unit_price),
+      date: new Date(`${sale.sale_date}T00:00:00`).toLocaleDateString(),
+      time: sale.sale_time
+    }));
+
+    setSales(previous => [...savedSales, ...previous]);
+
+    setProducts(previous =>
+      previous.map(product => {
+        const stockUpdate = data.remaining_stock.find(
+          item => item.product_id === product.id
+        );
+
+        return stockUpdate
+          ? { ...product, quantity: stockUpdate.remaining_stock }
+          : product;
+      })
+    );
+
+    setPosCart([]);
+    setPosCustomerId('');
+
+    alert('Sale completed successfully!');
+
+  } catch (error) {
+    alert('POS checkout failed: ' + error.message);
+  } finally {
+    setPosCheckoutLoading(false);
+  }
 }
+
+
 async function exportData() {
   try {
    
@@ -1439,7 +1985,13 @@ async function handleRestoreBackup(e) {
     ) {
       throw new Error('Branch ownership verification failed.');
     }
-
+if (
+  !backup.employees.every(
+    employee => employee.business_id === business.id
+  )
+) {
+  throw new Error('Employee business ownership verification failed.');
+}
     const importSection = async (table, records) => {
       if (!records.length) return;
 
@@ -1523,6 +2075,23 @@ async function handleRestoreBackup(e) {
     await importSection('branches', branches);
     await importSection('sales', sales);
 
+    // Restore the verified business settings.
+    const { error: settingsRestoreError } = await supabase
+      .from('businesses')
+      .update({
+        business_name: backup.businessSettings.business_name,
+        business_type: backup.businessSettings.business_type,
+        phone: backup.businessSettings.phone,
+        email: backup.businessSettings.email,
+        address: backup.businessSettings.address,
+        tax_pin: backup.businessSettings.tax_pin,
+        updated_at: new Date().toISOString()
+      })
+      .eq('id', business.id)
+      .eq('owner_id', user.id);
+
+    if (settingsRestoreError) throw settingsRestoreError;
+
     alert(
       'Safe merge completed!\n\n' +
       'Products checked: ' + products.length + '\n' +
@@ -1531,7 +2100,7 @@ async function handleRestoreBackup(e) {
       'Expenses checked: ' + expenses.length + '\n' +
       'Branches checked: ' + branches.length + '\n' +
       'Sales checked: ' + sales.length + '\n\n' +
-      'Existing UUIDs were skipped. Employees and business settings were not changed.'
+      'Existing UUIDs were skipped. Business Settings were restored. Employee accounts were left unchanged.'
     );
 
   } catch (error) {
@@ -2095,6 +2664,7 @@ function clearProductForm() {
 
  const menuItems = [
   ['Dashboard', '▦'],
+  ['POS', '🧾'],
   ['Sales', '🛒'],
   ['Inventory', '📦'],
   ['Customers', '👥'],
@@ -2358,6 +2928,58 @@ async function saveSupplierRating(supplierId) {
   setEditingSupplierRatingId(null);
   alert('Supplier rating saved successfully!');
 }
+async function receivePurchaseOrder(order) {
+  if (order.status !== 'pending' || order.stock_applied) {
+    alert('This order cannot be received.');
+    return;
+  }
+
+  const confirmed = window.confirm(
+    'Receive this purchase order? Its quantities will be added to inventory. This action can only happen once.'
+  );
+
+  if (!confirmed) return;
+
+  const { error } = await supabase.rpc('receive_purchase_order', {
+    p_order_id: order.id
+  });
+
+  if (error) {
+    alert('Could not receive order: ' + error.message);
+    return;
+  }
+
+  setPurchaseOrders(previous =>
+    previous.map(item =>
+      item.id === order.id
+        ? { ...item, status: 'received', stock_applied: true }
+        : item
+    )
+  );
+
+  if (selectedPurchaseOrder?.id === order.id) {
+    setSelectedPurchaseOrder(previous => ({
+      ...previous,
+      status: 'received',
+      stock_applied: true
+    }));
+  }
+
+  const { data: refreshedProducts, error: refreshError } =
+  await supabase
+    .from('products')
+    .select('*')
+    .eq('is_active', true)
+    .order('created_at', { ascending: false });
+
+if (refreshError) {
+  alert('Order received, but inventory refresh failed: ' + refreshError.message);
+} else {
+  setProducts(refreshedProducts);
+}
+
+  alert('Order received successfully! Inventory has been updated.');
+}
 async function updatePurchaseOrderStatus(order) {
   const newStatus = window.prompt(
     'Enter new status: pending, received, or cancelled',
@@ -2473,9 +3095,24 @@ if (!user) {
 return (
   <div className={`app ${darkMode ? 'dark-mode' : ''}`}>
       <aside className="sidebar">
-        <h2 className="logo">Mauzo<span>Mate</span></h2>
-        <p className="tagline">YOUR BUSINESS PARTNER</p>
+{businessLogo && (
+  <img
+    src={businessLogo}
+    alt="Business Logo"
+    className="sidebar-business-logo"
+  />
+)}
 
+<h2 className="logo">Mauzo<span>Mate</span></h2>
+
+{businessName && (
+  <p className="sidebar-business-name">{businessName}</p>
+)}
+
+<p className="tagline">YOUR BUSINESS PARTNER</p>
+<p className="sidebar-account-label">
+  BUSINESS ACCOUNT
+</p>
         <nav>
   {roleLoading ? (
     <p>Loading permissions...</p>
@@ -2515,92 +3152,70 @@ return (
         {activeSection === 'Dashboard' ? (
           <>
             <header className="topbar">
-              <div>
-                <h1>{businessName || 'MauzoMate'} Dashboard</h1>
-                <p>Welcome to your business overview.</p>
-                
-              </div>
-              <div className="profile">
-  <img
-    src={profilePhotoUrl || 'https://placehold.co/100x100?text=M'}
-    alt="Profile"
-    className="profile-photo"
-    onClick={() => setProfileMenuOpen(!profileMenuOpen)}
-  />
-
-  <input
-    type="file"
-    accept="image/jpeg,image/png,image/webp"
-    ref={fileInputRef}
-    onChange={uploadProfilePhoto}
-    style={{ display: 'none' }}
-  />
-
-  {profileMenuOpen && (
-    <div className="profile-menu">
-      <button onClick={() => {
-  setActiveSection('Settings');
-  setProfileMenuOpen(false);
-}}>
-  👤 My Profile & Settings
-</button>
-
-<button onClick={() => {
-  fileInputRef.current.click();
-  setProfileMenuOpen(false);
-}}>
-  📷 Change Profile Photo
-</button>
-
-<button onClick={() => {
-  exportData();
-  setProfileMenuOpen(false);
-}}>
-  💾 Download Backup
-</button>
-
-<button onClick={() => {
-  const input = document.getElementById('restoreBackupInput');
-  input.value = '';
-  input.click();
-}}>
-  ♻️ Restore Backup
-</button>
-
-<input
-  id="restoreBackupInput"
-  type="file"
-  accept=".json,application/json"
-  style={{ display: 'none' }}
-  onChange={(e) => {
-  
-  handleRestoreBackup(e);
-}}
-/>
-<button onClick={() => {
-  setActiveSection('Settings');
-  setProfileMenuOpen(false);
-}}>
-  🔒 Account & Security
-</button>
-
-<button onClick={handleLogout}>
-  ↪ Log Out
-</button>
-
-     
-    </div>
-  )}
+<div className="dashboard-date">
+  {new Date().toLocaleDateString('en-KE', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric'
+  })}
 </div>
 </header>
 
-            <section className="welcome">
-              <div>
-                <h2>Welcome to MauzoMate 👋</h2>
-                <p>Manage your business smarter, every day.</p>
-              </div>
-            </section>
+<section className="welcome dashboard-brand-banner">
+  <div className="dashboard-banner-content">
+    {businessLogo && (
+      <img
+        src={businessLogo}
+        alt="Business Logo"
+        className="dashboard-banner-logo"
+      />
+    )}
 
+    <div className="dashboard-banner-text">
+      <span className="dashboard-banner-label">
+        YOUR BUSINESS. YOUR GROWTH.
+      </span>
+
+      <h2>Welcome to {businessName || 'MauzoMate'} 👋</h2>
+
+      <p>
+        Manage your business smarter, track your performance,
+        and grow with confidence.
+      </p>
+    </div>
+  </div>
+</section>
+<section className="sales-performance panel">
+  <div className="sales-chart-header">
+    <div>
+      <h2>Sales Performance</h2>
+      <p>Daily sales over the last 7 days</p>
+    </div>
+  </div>
+
+  <ResponsiveContainer width="100%" height={280}>
+    <LineChart data={salesPerformance}>
+      <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+      <XAxis dataKey="date" />
+      <YAxis />
+      <Tooltip
+        formatter={(value) => [
+          `${currency} ${Number(value).toLocaleString()}`,
+          'Sales'
+        ]}
+      />
+      <Line
+        type="monotone"
+        dataKey="sales"
+        stroke="#2563eb"
+        strokeWidth={3}
+        dot={{ r: 5 }}
+        activeDot={{ r: 7 }}
+      />
+    </LineChart>
+  </ResponsiveContainer>
+</section>
             <section className="stats">
               <div className="stat-card">
                 <p>Today's Sales</p>
@@ -2693,7 +3308,9 @@ return (
 />
                   
 
-                  <button type="submit">+ Record Sale</button>
+                  <button type="submit" disabled={isSavingSale}>
+  {isSavingSale ? 'Saving Sale...' : '+ Record Sale'}
+</button>
                 </form>
               </div>
 
@@ -2851,37 +3468,303 @@ return (
     </div>
   )}
 </section>
-              <section className="panel">
-  <h2>Sales Trend</h2>
-  <p className="muted">Track your daily sales performance.</p>
+          </> 
 
-  {salesByDate.length === 0 ? (
-    <p>No sales data available yet.</p>
-  ) : (
-    <Suspense fallback={<p>Loading sales chart...</p>}>
-  <SalesChart
-    salesByDate={salesByDate}
-    currency={currency}
-  />
-</Suspense>
-  )}
-                        </section>
-          </>
-        ) : activeSection === 'Sales' ? (
+) : activeSection === 'POS' ? (
+  <>
+    <header className="topbar">
+      <div>
+        <h1>Point of Sale</h1>
+        <p>Process customer purchases quickly.</p>
+      </div>
+    </header>
+
+    <section className="form-card">
+      <h2>Find Products</h2>
+
+      <input
+        type="text"
+        placeholder="Search products..."
+        value={posSearch}
+        onChange={e => setPosSearch(e.target.value)}
+      />
+
+      <div className="pos-products">
+        {products
+          .filter(product =>
+            product.name.toLowerCase().includes(posSearch.toLowerCase())
+          )
+          .filter(product => product.is_active && product.quantity > 0)
+          .map(product => (
+            <button
+              type="button"
+              key={product.id}
+              onClick={() => {
+                setPosCart(previous => {
+                  const existing = previous.find(
+                    item => item.id === product.id
+                  );
+
+                  if (existing) {
+                    if (existing.quantity >= product.quantity) {
+                      alert('Not enough stock available.');
+                      return previous;
+                    }
+
+                    return previous.map(item =>
+                      item.id === product.id
+                        ? { ...item, quantity: item.quantity + 1 }
+                        : item
+                    );
+                  }
+
+              if (product.quantity < 1) {
+  alert('This product is out of stock.');
+  return previous;
+}
+
+return [
+  ...previous,
+  { ...product, quantity: 1 }
+];
+                });
+              }}
+            >
+              {product.name} — {currency} {Number(product.price).toLocaleString()}
+              <br />
+              <small>Stock: {product.quantity}</small>
+            </button>
+          ))}
+      </div>
+    </section>
+
+    <section className="form-card">
+      <h2>Current Cart</h2>
+
+<label>Payment Method</label>
+
+<select
+  value={posPaymentMethod}
+  onChange={e => setPosPaymentMethod(e.target.value)}
+>
+  <option value="Cash">Cash</option>
+  <option value="M-Pesa">M-Pesa</option>
+  <option value="Card">Card</option>
+</select>
+
+      <select
+        value={posCustomerId}
+        onChange={e => setPosCustomerId(e.target.value)}
+      >
+        <option value="">Walk-in customer (optional)</option>
+        {customers.map(customer => (
+          <option key={customer.id} value={customer.id}>
+            {customer.name}
+          </option>
+        ))}
+      </select>
+
+      {posCart.length === 0 ? (
+        <p>Your cart is empty. Add products to begin.</p>
+      ) : (
+        posCart.map(item => (
+          <div key={item.id} className="pos-cart-item">
+            <strong>{item.name}</strong>
+            <p>
+              {currency} {Number(item.price).toLocaleString()} × {item.quantity}
+            </p>
+
+            <button
+              type="button"
+              onClick={() =>
+                setPosCart(previous =>
+                  previous.map(cartItem =>
+                    cartItem.id === item.id
+                      ? { ...cartItem, quantity: cartItem.quantity - 1 }
+                      : cartItem
+                  ).filter(cartItem => cartItem.quantity > 0)
+                )
+              }
+            >
+              −
+            </button>
+
+            <span>{item.quantity}</span>
+
+
+<button
+  type="button"
+  onClick={() =>
+    setPosCart(previous =>
+      previous.map(cartItem => {
+        if (cartItem.id !== item.id) return cartItem;
+
+        const product = products.find(
+          product => product.id === cartItem.id
+        );
+
+        if (!product || cartItem.quantity >= product.quantity) {
+          alert('Not enough stock available.');
+          return cartItem;
+        }
+
+        return {
+          ...cartItem,
+          quantity: cartItem.quantity + 1
+        };
+      })
+    )
+  }
+>
+  +
+</button>
+
+            <button
+              type="button"
+              onClick={() =>
+                setPosCart(previous =>
+                  previous.filter(cartItem => cartItem.id !== item.id)
+                )
+              }
+            >
+              Remove
+            </button>
+          </div>
+        ))
+      )}
+
+     <h3>
+  Subtotal: {currency}{' '}
+  {posCart.reduce(
+    (total, item) => total + Number(item.price) * item.quantity,
+    0
+  ).toLocaleString()}
+</h3>
+{(!isEmployee || employeePermissionsForUser.discounts) && (
+  <>
+    <label>Discount ({currency})</label>
+    <input
+      type="number"
+      min="0"
+      step="0.01"
+      placeholder="Enter discount amount"
+      value={posDiscount}
+      onChange={e => setPosDiscount(e.target.value)}
+    />
+  </>
+)}
+<h2>
+  Total: {currency}{' '}
+  {Math.max(
+    0,
+    posCart.reduce(
+      (total, item) => total + Number(item.price) * item.quantity,
+      0
+    ) - Math.min(
+      posCart.reduce(
+        (total, item) => total + Number(item.price) * item.quantity,
+        0
+      ),
+      Math.max(0, Number(posDiscount) || 0)
+    )
+  ).toLocaleString()}
+</h2>
+
+<button
+  type="button"
+  disabled={posCart.length === 0 || posCheckoutLoading}
+  onClick={checkoutPOS}
+>
+  {posCheckoutLoading ? 'Processing...' : 'Complete Sale'}
+</button>
+
+ 
+    </section>
+
+    {posReceipt && (
+  <section className="form-card pos-receipt">
+
+    {businessLogo && (
+      <img
+        src={businessLogo}
+        alt="Business Logo"
+        className="receipt-business-logo"
+      />
+    )}
+
+    <h2>{businessName || 'MauzoMate'}</h2>
+
+{businessAddress && <p>{businessAddress}</p>}
+{businessPhone && <p>Phone: {businessPhone}</p>}
+{businessEmail && <p>Email: {businessEmail}</p>}
+{taxPin && <p>KRA PIN: {taxPin}</p>}
+        <h3>SALES RECEIPT</h3>
+
+        <p><strong>Receipt No:</strong> {posReceipt.receiptNumber}</p>
+        <p><strong>Date:</strong> {posReceipt.date}</p>
+        <p><strong>Time:</strong> {posReceipt.time}</p>
+
+        <hr />
+
+        <h3>Customer Details</h3>
+        <p>{posReceipt.customerName}</p>
+
+        {posReceipt.customerPhone && (
+          <p>Phone: {posReceipt.customerPhone}</p>
+        )}
+
+        <hr />
+
+        <h3>Items Purchased</h3>
+
+        {posReceipt.items.map((item, index) => (
+          <div key={index}>
+            <p>
+              {item.name} — {item.quantity} ×{' '}
+              {currency} {item.price.toLocaleString()}
+            </p>
+            <p>
+              Subtotal: {currency} {item.total.toLocaleString()}
+            </p>
+          </div>
+        ))}
+
+       <hr />
+
+<p>
+  Subtotal: {currency} {posReceipt.subtotal.toLocaleString()}
+</p>
+
+<p>
+  Discount: {currency} {posReceipt.discount.toLocaleString()}
+</p>
+
+<h2>
+  Total: {currency} {posReceipt.total.toLocaleString()}
+</h2>
+
+<p>
+  <strong>Payment:</strong> {posReceipt.paymentMethod}
+</p>
+        <p>Thank you for shopping with us!</p>
+
+        <button
+          type="button"
+          onClick={() => window.print()}
+        >
+          Print Receipt
+        </button>
+      </section>
+    )}
+  </>
+
+) : activeSection === 'Sales' ? (
           <>
             <header className="topbar">
               <div>
                 <h1>Sales History</h1>
                 <p>Track all your business transactions.</p>
               </div>
-              <div className="profile">
-  <img
-    src={profilePhotoUrl || 'https://placehold.co/100x100?text=M'}
-    alt="Profile"
-    className="profile-photo"
-    onClick={() => setProfileMenuOpen(!profileMenuOpen)}
-  />
-</div>
             </header>
 
             <section className="stats">
@@ -2958,7 +3841,34 @@ return (
   </form>
 </div>
               <p className="muted">A record of your shop's sales.</p>
+             <div style={{ display: 'flex', gap: '10px', marginBottom: '15px' }}>
+  <input
+    type="text"
+    placeholder="Search by transaction ID, product or customer..."
+    value={salesSearch}
+    onChange={e => setSalesSearch(e.target.value)}
+  />
 
+  <button
+    type="button"
+    onClick={() => setSalesSearch('')}
+  >
+    Clear
+  </button>
+</div>
+<input
+  type="date"
+  value={salesDateFilter}
+  onChange={e => setSalesDateFilter(e.target.value)}
+  style={{ marginBottom: '15px' }}
+/>
+<button
+  type="button"
+  onClick={exportSalesCSV}
+  style={{ marginBottom: '15px' }}
+>
+  Download Sales CSV
+</button>
               {sales.length === 0 ? (
                 <div className="empty">
                   <p>No transactions recorded yet.</p>
@@ -2968,9 +3878,11 @@ return (
                  <table className="inventory-table history-table"> 
                     <thead>
   <tr>
-    <th>#</th>
-    <th>Product</th>
-                        <th>Quantity</th>
+    <th>Transaction ID</th>
+<th>Product</th>
+<th>Customer</th>
+<th>Payment Method</th>
+<th>Quantity</th>
                         <th>Unit Price</th>
                         <th>Total</th>
                         <th>Date</th>
@@ -2978,11 +3890,34 @@ return (
                       </tr>
                     </thead>
                     <tbody>
-                      {sales.map((sale, index) => (
+                      {sales.filter(sale => {
+  const customerName =
+    customers.find(customer => customer.id === sale.customer_id)?.name
+    || 'Walk-in Customer';
+
+  const search = salesSearch.trim().toLowerCase();
+
+return (
+  (!search ||
+    String(sale.id || '').toLowerCase().includes(search) ||
+    `mm-${String(sale.id || '').slice(0, 8)}`.includes(search) ||
+    String(sale.description || '').toLowerCase().includes(search) ||
+    customerName.toLowerCase().includes(search) ||
+    String(sale.payment_method || '').toLowerCase().includes(search)
+  ) &&
+  (!salesDateFilter || sale.sale_date === salesDateFilter)
+);
+}).map((sale, index) => (
                         <tr key={sale.id}>
-                          <td>{index + 1}</td>
-                          <td>{sale.description}</td>
-                          <td>{sale.quantity ?? 1}</td>
+  <td title={sale.id}>
+    {sale.id ? `MM-${sale.id.slice(0, 8).toUpperCase()}` : 'N/A'}
+  </td>
+<td>{sale.description}</td>
+<td>
+  {customers.find(customer => customer.id === sale.customer_id)?.name || 'Walk-in Customer'}
+</td>
+<td>{sale.payment_method || 'Not specified'}</td>
+<td>{sale.quantity ?? 1}</td>
                           <td>
                             {currency} {Number(sale.unitPrice ?? sale.amount).toLocaleString()}
                           </td>
@@ -3042,6 +3977,34 @@ return (
     <div className="table-card">
       <h3>Customer List</h3>
 
+<div style={{
+  display: 'flex',
+  gap: '10px',
+  alignItems: 'center',
+  marginBottom: '15px'
+}}>
+  <input
+    type="text"
+    placeholder="Search by customer name, phone or ID..."
+    value={customerSearch}
+    onChange={e => setCustomerSearch(e.target.value)}
+    style={{ flex: '1', minWidth: '180px' }}
+  />
+
+  <button
+    type="button"
+    onClick={() => setCustomerSearch('')}
+  >
+    Clear
+  </button>
+</div>
+<button
+  type="button"
+  onClick={exportCustomersCSV}
+  style={{ marginBottom: '15px' }}
+>
+  Download Customers CSV
+</button>
       {customers.length === 0 ? (
         <p>No customers added yet.</p>
       ) : (
@@ -3049,7 +4012,7 @@ return (
           <table className="inventory-table">
             <thead>
               <tr>
-  <th>#</th>
+  <th>Customer ID</th>
   <th>Name</th>
                 <th>Phone</th>
                 <th>Total Spent</th>
@@ -3057,9 +4020,21 @@ return (
               </tr>
             </thead>
             <tbody>
-              {customers.map((customer, index) => (
+              {customers.filter(customer => {
+  const search = customerSearch.trim().toLowerCase();
+
+  return (
+    !search ||
+    String(customer.id || '').toLowerCase().includes(search) ||
+    `mm-${String(customer.id || '').slice(0, 8)}`.includes(search) ||
+    String(customer.name || '').toLowerCase().includes(search) ||
+    String(customer.phone || '').toLowerCase().includes(search)
+  );
+}).map((customer, index) => (
                 <tr key={customer.id}>
-                  <td>{index + 1}</td>
+<td title={customer.id}>
+  {customer.id ? `MM-${customer.id.slice(0, 8).toUpperCase()}` : 'N/A'}
+</td>
                   <td>{customer.name}</td>
                   <td>{customer.phone || 'Not provided'}</td>
                   <td>{currency} {Number(customer.totalSpent).toLocaleString()}</td>
@@ -3607,7 +4582,49 @@ return (
   📋 Purchase Order History
   {showPurchaseOrderHistory ? ' ▲' : ' ▼'}
 </h3>
+<div style={{
+  display: 'flex',
+  gap: '10px',
+  alignItems: 'center',
+  flexWrap: 'wrap',
+  marginBottom: '15px'
+}}>
+  <input
+    type="text"
+    placeholder="Search by supplier or order ID..."
+    value={purchaseOrderSearch}
+    onChange={e => setPurchaseOrderSearch(e.target.value)}
+    style={{ flex: '1', minWidth: '180px' }}
+  />
 
+  <button
+    type="button"
+    onClick={() => setPurchaseOrderSearch('')}
+  >
+    Clear
+  </button>
+
+  <select
+    value={purchaseOrderStatusFilter}
+    onChange={e => setPurchaseOrderStatusFilter(e.target.value)}
+  >
+    <option value="">All statuses</option>
+    <option value="Pending">Pending</option>
+    <option value="Received">Received</option>
+    <option value="Cancelled">Cancelled</option>
+  </select>
+  <input
+  type="date"
+  value={purchaseOrderDateFilter}
+  onChange={e => setPurchaseOrderDateFilter(e.target.value)}
+/>
+<button
+  type="button"
+  onClick={exportPurchaseOrdersCSV}
+>
+  Download Purchase Orders CSV
+</button>
+</div>
   {showPurchaseOrderHistory && (
   purchaseOrders.length === 0 ? (
     <p>No purchase orders found yet.</p>
@@ -3628,7 +4645,25 @@ return (
         </thead>
 
         <tbody>
-          {purchaseOrders.map((order, index) => (
+          {purchaseOrders.filter(order => {
+  const search = purchaseOrderSearch.trim().toLowerCase();
+  const supplierName = order.suppliers?.name || 'Unknown supplier';
+  const status = String(order.status || '').toLowerCase();
+  const orderDate = String(order.order_date || '').slice(0, 10);
+
+  return (
+    (!search ||
+      String(order.id || '').toLowerCase().includes(search) ||
+      supplierName.toLowerCase().includes(search)
+    ) &&
+    (!purchaseOrderStatusFilter ||
+  status === purchaseOrderStatusFilter.toLowerCase()
+) &&
+(!purchaseOrderDateFilter ||
+  orderDate === purchaseOrderDateFilter
+)
+  );
+}).map((order, index) => (
             <tr key={order.id}>
               <td>{index + 1}</td>
               <td>{order.suppliers?.name || 'Unknown supplier'}</td>
@@ -3666,7 +4701,14 @@ return (
   >
     Update Status
   </button>
-
+{order.status === 'pending' && !order.stock_applied && (
+  <button
+    type="button"
+    onClick={() => receivePurchaseOrder(order)}
+  >
+    Receive Order
+  </button>
+)}
   <button
     type="button"
     onClick={() => setSelectedPurchaseOrder(order)}
@@ -4556,7 +5598,34 @@ return (
 
 <div className="table-card">
   <h3>Supplier List</h3>
+<div style={{
+  display: 'flex',
+  gap: '10px',
+  alignItems: 'center',
+  marginBottom: '15px'
+}}>
+  <input
+    type="text"
+    placeholder="Search by supplier name, phone, email or ID..."
+    value={supplierSearch}
+    onChange={e => setSupplierSearch(e.target.value)}
+    style={{ flex: '1', minWidth: '180px' }}
+  />
 
+  <button
+    type="button"
+    onClick={() => setSupplierSearch('')}
+  >
+    Clear
+  </button>
+</div>
+<button
+  type="button"
+  onClick={exportSuppliersCSV}
+  style={{ marginBottom: '15px' }}
+>
+  Download Suppliers CSV
+</button>
   {suppliers.length === 0 ? (
     <p>No suppliers added yet.</p>
   ) : (
@@ -4573,7 +5642,17 @@ return (
   </tr>
 </thead>
      <tbody>
-  {suppliers.map((supplier, index) => (
+  {suppliers.filter(supplier => {
+  const search = supplierSearch.trim().toLowerCase();
+
+  return (
+    !search ||
+    String(supplier.id || '').toLowerCase().includes(search) ||
+    String(supplier.name || '').toLowerCase().includes(search) ||
+    String(supplier.phone || '').toLowerCase().includes(search) ||
+    String(supplier.email || '').toLowerCase().includes(search)
+  );
+}).map((supplier, index) => (
     <tr key={supplier.id}>
       <td>{index + 1}</td>
       <td>{supplier.name}</td>
@@ -4700,8 +5779,43 @@ return (
     </div>
 
     <div className="table-card">
-      <h3>Expense History</h3>
+ <h3>Expense History</h3>
 
+<div style={{
+  display: 'flex',
+  gap: '10px',
+  alignItems: 'center',
+  flexWrap: 'wrap',
+  marginBottom: '18px'
+}}>
+  <input
+    type="text"
+    placeholder="Search expenses..."
+    value={expenseSearch}
+    onChange={e => setExpenseSearch(e.target.value)}
+    style={{ flex: '1', minWidth: '180px' }}
+  />
+
+  <button
+    type="button"
+    onClick={() => setExpenseSearch('')}
+  >
+    Clear
+  </button>
+
+  <input
+    type="date"
+    value={expenseDateFilter}
+    onChange={e => setExpenseDateFilter(e.target.value)}
+  />
+
+  <button
+    type="button"
+    onClick={exportExpensesCSV}
+  >
+    Download Expenses CSV
+  </button>
+</div>
       {expenses.length === 0 ? (
         <p>No expenses recorded yet.</p>
       ) : (
@@ -4709,7 +5823,7 @@ return (
          <table className="inventory-table history-table">
             <thead>
               <tr>
-  <th>#</th>
+  <th>Expense ID</th>
   <th>Description</th>
                 <th>Amount</th>
                 <th>Date</th>
@@ -4717,9 +5831,22 @@ return (
               </tr>
             </thead>
             <tbody>
-              {expenses.map((expense, index) => (
+              {expenses.filter(expense => {
+  const search = expenseSearch.trim().toLowerCase();
+
+  return (
+    (!search ||
+      String(expense.id || '').toLowerCase().includes(search) ||
+      `mm-${String(expense.id || '').slice(0, 8)}`.includes(search) ||
+      String(expense.name || '').toLowerCase().includes(search)
+    ) &&
+    (!expenseDateFilter || expense.date === expenseDateFilter)
+  );
+}).map((expense, index) => (
   <tr key={expense.id}>
-    <td>{index + 1}</td>
+    <td title={expense.id}>
+      {expense.id ? `MM-${expense.id.slice(0, 8).toUpperCase()}` : 'N/A'}
+    </td>
     <td>{expense.name}</td>
                   <td>{currency} {Number(expense.amount).toLocaleString()}</td>
                   <td>{expense.date}</td>
@@ -5061,7 +6188,45 @@ return (
   <section className="page-content">
     <h2>Business Intelligence</h2>
     <p>Advanced insights into your business performance.</p>
+<div className="stats-grid">
+  <div className="stat-card">
+    <h3>Total Discounts Given</h3>
+    <p>
+      {currency} {sales.reduce(
+        (total, sale) => total + Number(sale.discount_amount || 0),
+        0
+      ).toLocaleString()}
+    </p>
+  </div>
 
+  <div className="stat-card">
+    <h3>Revenue Before Discounts</h3>
+    <p>
+      {currency} {sales.reduce(
+        (total, sale) =>
+          total + Number(sale.amount) + Number(sale.discount_amount || 0),
+        0
+      ).toLocaleString()}
+    </p>
+  </div>
+
+  <div className="stat-card">
+    <h3>Net Revenue</h3>
+    <p>{currency} {totalSales.toLocaleString()}</p>
+  </div>
+
+  <div className="stat-card">
+    <h3>Discounts Today</h3>
+    <p>
+      {currency} {sales
+        .filter(sale => sale.date === new Date().toLocaleDateString())
+        .reduce(
+          (total, sale) => total + Number(sale.discount_amount || 0),
+          0
+        ).toLocaleString()}
+    </p>
+  </div>
+</div>
     <div className="stats-grid">
       <div className="stat-card">
         <h3>Total Revenue</h3>
@@ -5202,7 +6367,27 @@ return (
     <label>Employee Role</label>
     <select
       value={employeeRole}
-      onChange={e => setEmployeeRole(e.target.value)}
+      onChange={e => {
+  const role = e.target.value;
+  setEmployeeRole(role);
+
+  if (role === 'custom') {
+    setEmployeePermissions({
+      dashboard: true,
+      sales: false,
+      inventory: false,
+      customers: false,
+      suppliers: false,
+      expenses: false,
+      reports: false,
+      purchase_orders: false,
+      business_intelligence: false,
+      employees: false,
+      branches: false,
+      business_settings: false
+    });
+  }
+}}
     >
       <option value="manager">Manager</option>
       <option value="cashier">Cashier</option>
@@ -5222,19 +6407,26 @@ return (
     </option>
   ))}
 </select>
-{employeeRole === 'custom' && (
+{(
+  employeeRole === 'custom' ||
+  ['manager', 'cashier', 'stock_manager', 'accountant'].includes(employeeRole)
+) && (
   <div className="form-card">
     <h3>Custom Employee Permissions</h3>
     <p>Select the sections this employee can access.</p>
 
     {[
       ['dashboard', 'Dashboard'],
+      ['pos', 'Point of Sale'],
+      ['discounts', 'Can Give Discounts'],
       ['sales', 'Sales'],
       ['inventory', 'Inventory'],
       ['customers', 'Customers'],
       ['suppliers', 'Suppliers'],
       ['expenses', 'Expenses'],
       ['reports', 'Reports'],
+      ['purchase_orders', 'Purchase Orders'],
+['business_intelligence', 'Business Intelligence'],
       ['employees', 'Employees'],
       ['branches', 'Branches'],
       ['business_settings', 'Business Settings']
@@ -5242,8 +6434,14 @@ return (
       <label key={key}>
         <input
           type="checkbox"
-          checked={!!employeePermissions[key]}
+          checked={
+  employeeRole === 'custom'
+    ? !!employeePermissions[key]
+    : !!rolePermissions[employeeRole]?.[key]
+}
+disabled={employeeRole !== 'custom'}
           onChange={e =>
+            
             setEmployeePermissions(previous => ({
               ...previous,
               [key]: e.target.checked
@@ -5273,6 +6471,7 @@ return (
       setEmployeeBranch('');
       setEmployeePermissions({
         dashboard: true,
+        discounts: false,
         sales: false,
         inventory: false,
         customers: false,
@@ -5441,7 +6640,42 @@ return (
 
     <div className="form-card">
       <h3>Business Profile</h3>
+<div className="business-logo-section">
+  <h4>Business Logo</h4>
+  <p>Upload your business logo for receipts and branding.</p>
 
+  {businessLogo && (
+    <img
+      src={businessLogo}
+      alt="Business Logo"
+      className="business-logo-preview"
+    />
+  )}
+
+  <input
+    type="file"
+    accept="image/png,image/jpeg,image/webp,image/svg+xml"
+    onChange={e => setLogoFile(e.target.files[0] || null)}
+  />
+
+  <button
+    type="button"
+    onClick={uploadBusinessLogo}
+    disabled={!logoFile || logoUploading}
+  >
+    {logoUploading ? 'Uploading...' : 'Upload Business Logo'}
+  </button>
+  {businessLogo && (
+  <button
+    type="button"
+    onClick={removeBusinessLogo}
+    disabled={logoUploading}
+    className="remove-business-logo"
+  >
+    Remove Logo
+  </button>
+)}
+</div>
       <form className="business-settings-form" onSubmit={saveBusinessSettings}>
         <label>Business Name</label>
         <input
@@ -5621,6 +6855,53 @@ return (
               >
                 Update Password
               </button>
+              <h3 className="settings-heading">Data Export Center</h3>
+<p>Download your business records for backup and accounting.</p>
+
+<div className="setting-row">
+  <label>Sales Records</label>
+  <button type="button" onClick={exportSalesCSV}>
+    Download Sales
+  </button>
+</div>
+
+<div className="setting-row">
+  <label>Expense Records</label>
+  <button type="button" onClick={exportExpensesCSV}>
+    Download Expenses
+  </button>
+</div>
+
+<div className="setting-row">
+  <label>Customer Records</label>
+  <button type="button" onClick={exportCustomersCSV}>
+    Download Customers
+  </button>
+</div>
+
+<div className="setting-row">
+  <label>Supplier Records</label>
+  <button type="button" onClick={exportSuppliersCSV}>
+    Download Suppliers
+  </button>
+</div>
+
+<div className="setting-row">
+  <label>Purchase Order Records</label>
+  <button type="button" onClick={exportPurchaseOrdersCSV}>
+    Download Purchase Orders
+  </button>
+</div>
+<div className="setting-row">
+  <label>Sign out of your account</label>
+  <button
+    type="button"
+    onClick={handleLogout}
+    className="logout-btn"
+  >
+    Log Out
+  </button>
+</div>
             </section>
 
           ) : null}
